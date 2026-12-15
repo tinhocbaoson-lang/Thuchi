@@ -1451,7 +1451,7 @@ enum Keychain {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: k,
                                 kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var r: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &r) == .success, let d = r as? Data else { return nil }
+        guard SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess, let d = r as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }
 }

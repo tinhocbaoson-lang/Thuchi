@@ -1,0 +1,17 @@
+name: Build IPA
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: xcodebuild -project ThuChi.xcodeproj -target ThuChi -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - run: |
+          mkdir Payload
+          cp -r build/Release-iphoneos/ThuChi.app Payload/
+          zip -r ThuChi.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThuChi-ipa
+          path: ThuChi.ipa

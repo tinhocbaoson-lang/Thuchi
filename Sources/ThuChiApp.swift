@@ -290,7 +290,7 @@ struct EntryView: View {
                     HStack {
                         Text("Ngày").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                         Button { date = Calendar.current.date(byAdding: .day, value: -1, to: date) ?? date } label: { Image(systemName: "chevron.left") }
-                        DatePicker("Ngày", selection: $date, displayedComponents: .date).labelsHidden()
+                        DatePicker("Ngày", selection: $date, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
                         Button { date = Calendar.current.date(byAdding: .day, value: 1, to: date) ?? date } label: { Image(systemName: "chevron.right") }
                         Spacer()
                     }
@@ -461,7 +461,9 @@ struct EntryView: View {
         if let n = g.note, note.isEmpty { note = n }
         var parts: [String] = []
         if let a = g.amount { parts.append(vnd(a)) }
-        if let d = g.date { parts.append("ngày " + d.formatted(.dateTime.day().month().year().locale(vi))) }
+        if let d = g.date {
+            parts.append("ngày " + d.formatted(.dateTime.day().month(.twoDigits).year().locale(vi)) + " " + d.formatted(.dateTime.hour().minute().locale(vi)))
+        }
         if parts.isEmpty {
             scanMsg = "Không đọc được số tiền hay ngày trên hoá đơn, bạn hãy nhập tay."
         } else {
@@ -509,10 +511,10 @@ struct TxRow: View {
                     Text(t.category).fontWeight(.semibold)
                     if t.photo != nil { Image(systemName: "paperclip").font(.caption).foregroundStyle(.secondary) }
                 }
-                if showDate || !t.note.isEmpty {
-                    Text((showDate ? t.date.formatted(.dateTime.day().month().year().locale(vi)) + (t.note.isEmpty ? "" : " · ") : "") + t.note)
-                        .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                }
+                Text((showDate ? t.date.formatted(.dateTime.day().month().year().locale(vi)) + " " : "")
+                     + t.date.formatted(.dateTime.hour().minute().locale(vi))
+                     + (t.note.isEmpty ? "" : " · " + t.note))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Text((t.isIncome ? "+" : "−") + vnd(t.amount))
@@ -1244,7 +1246,7 @@ func parseReceipt(_ lines: [String]) -> ReceiptGuess {
 
     g.date = receiptDate(lines)
 
-    g.note = lines.first { l in
+    g.note = bankNote(lines) ?? lines.first { l in
         let t = l.trimmingCharacters(in: .whitespaces)
         return t.count >= 3 && t.filter(\.isLetter).count * 2 >= t.count
     }?.trimmingCharacters(in: .whitespaces)
@@ -1582,34 +1584,86 @@ func cleanDigits(_ s: String) -> String {
 func receiptDate(_ lines: [String]) -> Date? {
     let cal = Lunar.gregorian
     let now = Date()
-    let patterns: [(String, [Int])] = [
-        (#"(?<!\d)(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4}|\d{2})(?!\d)"#, [1, 2, 3]),
-        (#"(?<!\d)(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?!\d)"#, [3, 2, 1]),
-        (#"(\d{1,2})\s*(?:tháng|thang|th\.?)\s*(\d{1,2})\s*(?:năm|nam)\s*(\d{4})"#, [1, 2, 3])]
+    let months = ["jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12]
+    let patterns: [(String, String)] = [
+        (#"(?<!\d)(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4}|\d{2})(?!\d)"#, "dmy"),
+        (#"(?<!\d)(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?!\d)"#, "ymd"),
+        (#"(\d{1,2})\s*(?:tháng|thang|thg|th)\.?\s*(\d{1,2})\s*,?\s*(?:năm|nam)?\s*(\d{4})"#, "dmy"),
+        (#"(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(\d{4})"#, "dMy"),
+        (#"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})"#, "Mdy")]
+    let timeRe = try? NSRegularExpression(pattern: #"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s*([AaPp])?\.?[Mm]?"#)
     let skip = ["hsd", "hạn", "han dung", "exp", "nsx", "mfg"]
-    let hints = ["ngày", "ngay", "date", "time", "giờ"]
+    let hints = ["ngày", "ngay", "date", "time", "giờ", "thực hiện", "thuc hien"]
+
+    func time(in line: String) -> (Int, Int)? {
+        guard let re = timeRe, let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        func part(_ i: Int) -> String { Range(m.range(at: i), in: line).map { String(line[$0]) } ?? "" }
+        var h = Int(part(1)) ?? 0
+        let mi = Int(part(2)) ?? 0
+        let ap = part(3).lowercased()
+        if ap == "p" && h < 12 { h += 12 }
+        if ap == "a" && h == 12 { h = 0 }
+        return (h, mi)
+    }
+
     var best: (score: Int, date: Date)?
-    for raw in lines {
+    for (i, raw) in lines.enumerated() {
         let low = raw.lowercased()
         if skip.contains(where: { low.contains($0) }) { continue }
         let line = cleanDigits(raw)
         var score = 1
         if hints.contains(where: { low.contains($0) }) { score += 2 }
         if low.contains(":") { score += 1 }
-        for (pat, idx) in patterns {
+        for (pat, kind) in patterns {
             guard let re = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
             for m in re.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
-                func g(_ i: Int) -> Int { Range(m.range(at: idx[i - 1]), in: line).flatMap { Int(line[$0]) } ?? 0 }
-                var y = g(3)
+                func g(_ k: Int) -> String { Range(m.range(at: k), in: line).map { String(line[$0]) } ?? "" }
+                func mon(_ t: String) -> Int { months[String(t.lowercased().prefix(3))] ?? 0 }
+                var dd = 0, mm = 0, y = 0
+                switch kind {
+                case "ymd": y = Int(g(1)) ?? 0; mm = Int(g(2)) ?? 0; dd = Int(g(3)) ?? 0
+                case "dMy": dd = Int(g(1)) ?? 0; mm = mon(g(2)); y = Int(g(3)) ?? 0
+                case "Mdy": mm = mon(g(1)); dd = Int(g(2)) ?? 0; y = Int(g(3)) ?? 0
+                default: dd = Int(g(1)) ?? 0; mm = Int(g(2)) ?? 0; y = Int(g(3)) ?? 0
+                }
                 if y < 100 { y += 2000 }
-                let dd = g(1), mm = g(2)
-                guard y >= 2000,
-                      let d = cal.date(from: DateComponents(year: y, month: mm, day: dd)),
-                      cal.component(.day, from: d) == dd, cal.component(.month, from: d) == mm,
+                guard y >= 2000, let day = cal.date(from: DateComponents(year: y, month: mm, day: dd)),
+                      cal.component(.day, from: day) == dd, cal.component(.month, from: day) == mm else { continue }
+                var hm: (Int, Int)?
+                for j in [i, i + 1, i - 1] where j >= 0 && j < lines.count {
+                    if let t = time(in: cleanDigits(lines[j])) { hm = t; break }
+                }
+                let nowHM = cal.dateComponents([.hour, .minute], from: now)
+                let h = hm?.0 ?? nowHM.hour ?? 12, mi = hm?.1 ?? nowHM.minute ?? 0
+                guard let d = cal.date(from: DateComponents(year: y, month: mm, day: dd, hour: h, minute: mi)),
                       d <= now.addingTimeInterval(86_400) else { continue }
-                if best == nil || score > best!.score { best = (score, d) }
+                let sc = score + (hm != nil ? 1 : 0)
+                if best == nil || sc > best!.score { best = (sc, d) }
             }
         }
     }
     return best?.date
+}
+
+// MARK: - Ghi chú từ biên lai chuyển khoản
+
+func bankNote(_ lines: [String]) -> String? {
+    func after(_ keys: [String]) -> String? {
+        for (i, l) in lines.enumerated() {
+            let low = l.lowercased()
+            guard let k = keys.first(where: { low.hasPrefix($0) }) else { continue }
+            let rest = String(l.dropFirst(k.count)).trimmingCharacters(in: CharacterSet(charactersIn: ": ").union(.whitespaces))
+            if !rest.isEmpty { return rest }
+            if i + 1 < lines.count { return lines[i + 1].trimmingCharacters(in: .whitespaces) }
+        }
+        return nil
+    }
+    let msg = after(["lời nhắn", "nội dung", "noi dung", "message", "memo"])
+    let to = after(["tới ", "đến ", "to "])
+    switch (to, msg) {
+    case let (t?, m?): return "Chuyển cho " + t + " · " + m
+    case let (t?, nil): return "Chuyển cho " + t
+    case let (nil, m?): return m
+    default: return nil
+    }
 }

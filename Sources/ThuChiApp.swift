@@ -260,6 +260,17 @@ struct EntryView: View {
     var value: Int { Int(amount.filter(\.isNumber)) ?? 0 }
     var cats: [Cat] { store.list(isIncome) }
 
+    var isDirty: Bool {
+        let texts = !amount.isEmpty || !note.isEmpty || !aiText.isEmpty
+        return texts || photo != nil || scanMsg != nil || repeatMonthly
+    }
+
+    func clearAll() {
+        amount = ""; note = ""; aiText = ""; scanMsg = nil
+        photo = nil; photoChanged = false; repeatMonthly = false
+        date = Date(); focused = false
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -290,13 +301,17 @@ struct EntryView: View {
                     HStack {
                         Text("Ngày").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                         Button { date = Calendar.current.date(byAdding: .day, value: -1, to: date) ?? date } label: { Image(systemName: "chevron.left") }
-                        DatePicker("Ngày", selection: $date, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+                        DatePicker("Ngày", selection: $date, displayedComponents: .date).labelsHidden()
                         Button { date = Calendar.current.date(byAdding: .day, value: 1, to: date) ?? date } label: { Image(systemName: "chevron.right") }
                         Spacer()
                     }
                     HStack {
                         Text("Ghi chú").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                         TextField("Chưa nhập", text: $note)
+                        if !note.isEmpty {
+                            Button { note = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain)
+                        }
                     }
                     HStack {
                         Text(isIncome ? "Tiền thu" : "Tiền chi").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
@@ -310,6 +325,10 @@ struct EntryView: View {
                                 let f = n > 0 ? n.formatted(.number.locale(vi)) : ""
                                 if f != v { amount = f }
                             }
+                        if !amount.isEmpty {
+                            Button { amount = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain)
+                        }
                         Text("₫").font(.title3.bold())
                     }
                     HStack(spacing: 12) {
@@ -382,6 +401,12 @@ struct EntryView: View {
                             } label: { Label("Chụp hoá đơn", systemImage: "camera") }
                             Button { ocr = true; pickingPhoto = true } label: { Label("Chọn ảnh hoá đơn", systemImage: "photo") }
                         } label: { Label("Quét", systemImage: "doc.text.viewfinder").labelStyle(.titleAndIcon) }
+                    }
+                }
+                if editing == nil {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button { clearAll() } label: { Label("Xoá nhập", systemImage: "xmark.circle").labelStyle(.titleAndIcon) }
+                            .disabled(!isDirty)
                     }
                 }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Xong") { focused = false } }
@@ -463,8 +488,7 @@ struct EntryView: View {
         if let a = g.amount { parts.append(vnd(a)) }
         if let d = g.date {
             let day = d.formatted(.dateTime.day().month(.twoDigits).year().locale(vi))
-            let hm = d.formatted(.dateTime.hour().minute().locale(vi))
-            parts.append("ngày " + day + " " + hm)
+            parts.append("ngày " + day)
         }
         if parts.isEmpty {
             scanMsg = "Không đọc được số tiền hay ngày trên hoá đơn, bạn hãy nhập tay."
@@ -507,11 +531,8 @@ struct TxRow: View {
     var showDate = false
 
     var subtitle: String {
-        var parts: [String] = []
-        if showDate { parts.append(t.date.formatted(.dateTime.day().month().year().locale(vi))) }
-        parts.append(t.date.formatted(.dateTime.hour().minute().locale(vi)))
-        var s = parts.joined(separator: " ")
-        if !t.note.isEmpty { s += " · " + t.note }
+        var s = showDate ? t.date.formatted(.dateTime.day().month().year().locale(vi)) : ""
+        if !t.note.isEmpty { s += (s.isEmpty ? "" : " · ") + t.note }
         return s
     }
 
@@ -524,7 +545,7 @@ struct TxRow: View {
                     Text(t.category).fontWeight(.semibold)
                     if t.photo != nil { Image(systemName: "paperclip").font(.caption).foregroundStyle(.secondary) }
                 }
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer()
             Text((t.isIncome ? "+" : "−") + vnd(t.amount))
@@ -1601,23 +1622,11 @@ func receiptDate(_ lines: [String]) -> Date? {
         (#"(\d{1,2})\s*(?:tháng|thang|thg|th)\.?\s*(\d{1,2})\s*,?\s*(?:năm|nam)?\s*(\d{4})"#, "dmy"),
         (#"(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(\d{4})"#, "dMy"),
         (#"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})"#, "Mdy")]
-    let timeRe = try? NSRegularExpression(pattern: #"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s*([AaPp])?\.?[Mm]?"#)
     let skip = ["hsd", "hạn", "han dung", "exp", "nsx", "mfg"]
     let hints = ["ngày", "ngay", "date", "time", "giờ", "thực hiện", "thuc hien"]
 
-    func time(in line: String) -> (Int, Int)? {
-        guard let re = timeRe, let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
-        func part(_ i: Int) -> String { Range(m.range(at: i), in: line).map { String(line[$0]) } ?? "" }
-        var h = Int(part(1)) ?? 0
-        let mi = Int(part(2)) ?? 0
-        let ap = part(3).lowercased()
-        if ap == "p" && h < 12 { h += 12 }
-        if ap == "a" && h == 12 { h = 0 }
-        return (h, mi)
-    }
-
     var best: (score: Int, date: Date)?
-    for (i, raw) in lines.enumerated() {
+    for raw in lines {
         let low = raw.lowercased()
         if skip.contains(where: { low.contains($0) }) { continue }
         let line = cleanDigits(raw)
@@ -1639,18 +1648,10 @@ func receiptDate(_ lines: [String]) -> Date? {
                 if y < 100 { y += 2000 }
                 guard y >= 2000, let day = cal.date(from: DateComponents(year: y, month: mm, day: dd)),
                       cal.component(.day, from: day) == dd, cal.component(.month, from: day) == mm else { continue }
-                var hm: (Int, Int)?
-                for j in [i, i + 1, i - 1] where j >= 0 && j < lines.count {
-                    if let t = time(in: cleanDigits(lines[j])) { hm = t; break }
-                }
                 let nowHM = cal.dateComponents([.hour, .minute], from: now)
-                var h = nowHM.hour ?? 12
-                var mi = nowHM.minute ?? 0
-                if let t = hm { h = t.0; mi = t.1 }
-                guard let d = cal.date(from: DateComponents(year: y, month: mm, day: dd, hour: h, minute: mi)),
+                guard let d = cal.date(from: DateComponents(year: y, month: mm, day: dd, hour: nowHM.hour, minute: nowHM.minute)),
                       d <= now.addingTimeInterval(86_400) else { continue }
-                let sc = score + (hm != nil ? 1 : 0)
-                if best == nil || sc > best!.score { best = (sc, d) }
+                if best == nil || score > best!.score { best = (score, d) }
             }
         }
     }

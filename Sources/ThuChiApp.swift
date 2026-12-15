@@ -462,14 +462,17 @@ struct EntryView: View {
         var parts: [String] = []
         if let a = g.amount { parts.append(vnd(a)) }
         if let d = g.date {
-            parts.append("ngày " + d.formatted(.dateTime.day().month(.twoDigits).year().locale(vi)) + " " + d.formatted(.dateTime.hour().minute().locale(vi)))
+            let day = d.formatted(.dateTime.day().month(.twoDigits).year().locale(vi))
+            let hm = d.formatted(.dateTime.hour().minute().locale(vi))
+            parts.append("ngày " + day + " " + hm)
         }
         if parts.isEmpty {
             scanMsg = "Không đọc được số tiền hay ngày trên hoá đơn, bạn hãy nhập tay."
         } else {
-            scanMsg = "Đã đọc: " + parts.joined(separator: " · ") + "."
-                + (g.amount == nil ? " Chưa thấy số tiền, hãy nhập tay." : " Kiểm tra lại và chọn danh mục.")
-                + (g.date == nil ? " Chưa thấy ngày, giữ ngày đang chọn." : "")
+            var msg = "Đã đọc: " + parts.joined(separator: " · ") + "."
+            msg += g.amount == nil ? " Chưa thấy số tiền, hãy nhập tay." : " Kiểm tra lại và chọn danh mục."
+            if g.date == nil { msg += " Chưa thấy ngày, giữ ngày đang chọn." }
+            scanMsg = msg
         }
     }
 
@@ -502,6 +505,16 @@ struct EntryView: View {
 struct TxRow: View {
     let t: Tx
     var showDate = false
+
+    var subtitle: String {
+        var parts: [String] = []
+        if showDate { parts.append(t.date.formatted(.dateTime.day().month().year().locale(vi))) }
+        parts.append(t.date.formatted(.dateTime.hour().minute().locale(vi)))
+        var s = parts.joined(separator: " ")
+        if !t.note.isEmpty { s += " · " + t.note }
+        return s
+    }
+
     var body: some View {
         let c = cat(t.category, income: t.isIncome)
         HStack(spacing: 12) {
@@ -511,10 +524,7 @@ struct TxRow: View {
                     Text(t.category).fontWeight(.semibold)
                     if t.photo != nil { Image(systemName: "paperclip").font(.caption).foregroundStyle(.secondary) }
                 }
-                Text((showDate ? t.date.formatted(.dateTime.day().month().year().locale(vi)) + " " : "")
-                     + t.date.formatted(.dateTime.hour().minute().locale(vi))
-                     + (t.note.isEmpty ? "" : " · " + t.note))
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Text((t.isIncome ? "+" : "−") + vnd(t.amount))
@@ -1634,7 +1644,9 @@ func receiptDate(_ lines: [String]) -> Date? {
                     if let t = time(in: cleanDigits(lines[j])) { hm = t; break }
                 }
                 let nowHM = cal.dateComponents([.hour, .minute], from: now)
-                let h = hm?.0 ?? nowHM.hour ?? 12, mi = hm?.1 ?? nowHM.minute ?? 0
+                var h = nowHM.hour ?? 12
+                var mi = nowHM.minute ?? 0
+                if let t = hm { h = t.0; mi = t.1 }
                 guard let d = cal.date(from: DateComponents(year: y, month: mm, day: dd, hour: h, minute: mi)),
                       d <= now.addingTimeInterval(86_400) else { continue }
                 let sc = score + (hm != nil ? 1 : 0)

@@ -5,12 +5,46 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
-      - run: xcodebuild -project ThuChi.xcodeproj -target ThuChi -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-      - run: |
+
+      - name: 1. Kiem tra va sua cau truc file
+        run: |
+          echo "=== Danh sach file (dau $ la het dong) ==="
+          ls -la | cat -et
+          echo "=== Cac file trong repo ==="
+          find . -not -path './.git/*' -not -path './.git' | sort | head -60
+          f=$(find . -name 'ThuChiApp.swift' -not -path './.git/*' | head -1)
+          if [ -z "$f" ]; then echo "KHONG TIM THAY ThuChiApp.swift"; exit 1; fi
+          d=$(dirname "$f")
+          echo "Tim thay ThuChiApp.swift o: $f"
+          if [ "$d" = "." ]; then
+            mkdir Sources && mv ThuChiApp.swift Sources/
+          elif [ "$d" != "./Sources" ]; then
+            echo "Doi ten thu muc '$d' thanh Sources"
+            mv -- "$d" Sources
+          fi
+          test -f project.yml || (echo "THIEU project.yml o thu muc goc" && exit 1)
+          ls Sources
+
+      - name: 2. Tao project (xcodegen)
+        run: brew install xcodegen && xcodegen generate
+
+      - name: 3. Build
+        run: |
+          set +e
+          xcodebuild -project ThuChi.xcodeproj -target ThuChi -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "=== CAC LOI CHINH ==="
+            grep -E "error:|BUILD FAILED" build.log | sort -u | head -30
+            exit $code
+          fi
+
+      - name: 4. Dong goi IPA
+        run: |
           mkdir Payload
           cp -r build/Release-iphoneos/ThuChi.app Payload/
           zip -r ThuChi.ipa Payload
+
       - uses: actions/upload-artifact@v4
         with:
           name: ThuChi-ipa
